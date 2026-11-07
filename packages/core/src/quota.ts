@@ -74,6 +74,7 @@ interface StatusLineRecord {
   fiveHour?: StatusLineWindow;
   seven_day?: StatusLineWindow;
   sevenDay?: StatusLineWindow;
+  cost?: { usd?: number };
 }
 
 interface StatusLineWindow {
@@ -83,7 +84,15 @@ interface StatusLineWindow {
   resetsAt?: number;
 }
 
-/** Reads the JSONL log written by the CCUsage mod (Swift StatusLineLog.read). */
+/**
+ * Reads the JSONL log written by the CCUsage mod (Swift StatusLineLog.read).
+ *
+ * Claude Code only refreshes a session's rate limits when that session makes a request, but the
+ * mod keeps re-reporting idle sessions with the current time. Those repeats carry the stale
+ * percentage measured back then, so a session's reading that repeats its previous one unchanged
+ * (same percentage, reset and session cost) is kept at the time it was first reported; otherwise
+ * idle sessions would keep overriding the active one with older percentages.
+ */
 export function readStatusLineLog(logPath: string): QuotaObservation[] {
   let text: string;
   try {
@@ -92,6 +101,7 @@ export function readStatusLineLog(logPath: string): QuotaObservation[] {
     return [];
   }
   const observations: QuotaObservation[] = [];
+  const previousReading = new Map<string, string>();
   for (const line of text.split("\n")) {
     if (line.trim().length === 0) continue;
     let parsed: unknown;
@@ -115,6 +125,12 @@ export function readStatusLineLog(logPath: string): QuotaObservation[] {
       const used = window.used_percentage ?? window.usedPercentage;
       const resets = window.resets_at ?? window.resetsAt;
       if (typeof used !== "number" || typeof resets !== "number") continue;
+      if (sessionId !== undefined) {
+        const key = `${deviceId ?? ""}|${sessionId}|${kind}`;
+        const reading = `${used}|${epochMs(resets)}|${record.cost?.usd ?? ""}`;
+        if (previousReading.get(key) === reading) continue;
+        previousReading.set(key, reading);
+      }
       observations.push({
         kind,
         observedAt,

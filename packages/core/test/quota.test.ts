@@ -388,6 +388,36 @@ test("an early 5-hour reset cuts the previous window", () => {
 
 // MARK: - Status line log
 
+test("readStatusLineLog keeps idle sessions' repeated readings at their first report", (t) => {
+  const directory = tempDir(t);
+  const logPath = path.join(directory, "rate-limits.jsonl");
+  const base = 1_790_000_000;
+  const resets = base + 3600;
+  const line = (ts: number, session: string, used: number, usd: number) =>
+    JSON.stringify({ ts, session_id: session, cost: { usd }, five_hour: { used_percentage: used, resets_at: resets } });
+  writeFileSync(
+    logPath,
+    [
+      line(base, "idle", 67, 10),
+      line(base + 60, "active", 77, 20),
+      line(base + 90, "active", 78, 21),
+      line(base + 120, "idle", 67, 10)
+    ].join("\n") + "\n"
+  );
+  const observations = readStatusLineLog(logPath);
+  assert.deepEqual(
+    observations.map((observation) => [observation.sessionId, observation.usedPercentage, observation.observedAt / 1000]),
+    [
+      ["idle", 67, base],
+      ["active", 77, base + 60],
+      ["active", 78, base + 90]
+    ]
+  );
+  const windows = quotaWindows("fiveHour", [], observations, "firstRequest", (base + 150) * 1000);
+  const status = quotaStatus("fiveHour", windows, [], [], (base + 150) * 1000);
+  assert.equal(status.latestObservation?.usedPercentage, 78);
+});
+
 test("readStatusLineLog reads legacy seconds and newer milliseconds", (t) => {
   const directory = tempDir(t);
   const logPath = path.join(directory, "rate-limits.jsonl");
