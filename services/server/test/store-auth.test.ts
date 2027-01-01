@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import type { UsageEntry } from "@ccusage/core";
+import type { SyncSessionMeta, UsageEntry } from "@ccusage/core";
 import { SyncStore } from "../src/store.ts";
 import { generateToken, hashPassword, hashToken, parseBearerToken, verifyPassword } from "../src/auth.ts";
 
@@ -219,6 +219,64 @@ describe("store: entries", () => {
       assert.equal(totals.weekCost, 6);
       assert.ok(totals.todayRequests >= 1 && totals.todayRequests <= 2);
       assert.equal(totals.todayCost, totals.todayRequests * 3);
+    });
+  });
+});
+
+describe("store: session authMode sync", () => {
+  const meta = (id: string, end: number, authMode?: SyncSessionMeta["authMode"]): SyncSessionMeta => ({
+    id,
+    title: "会话 " + id,
+    projectName: "demo",
+    start: end - 60_000,
+    end,
+    ...(authMode !== undefined ? { authMode } : {}),
+  });
+
+  test("upsertSessions updates authMode when an existing session is re-ingested", () => {
+    withStore((store) => {
+      const { accountId, deviceId: reporterId } = seedAccount(store);
+      const requesterId = randomUUID();
+      store.upsertDevice(accountId, { id: requesterId, name: "Peer", platform: "darwin", appVersion: "2.0.0", lastSeenAt: Date.now() });
+      const now = Date.now();
+
+      store.insertEntries(accountId, reporterId, [entry("e1", { sessionId: "s1", timestamp: now - 120_000 })]);
+      store.upsertSessions(accountId, reporterId, [meta("s1", now - 120_000, "subscription")]);
+
+      // Continuing the same session with a non-Claude model changes authMode to mixed; the
+      // client re-uploads SyncSessionMeta because session.end advanced (SyncManager.changedSessions).
+      store.insertEntries(accountId, reporterId, [
+        entry("e2", { sessionId: "s1", timestamp: now - 60_000, model: "deepseek-v4.1-flash", isPriced: false }),
+      ]);
+      store.upsertSessions(accountId, reporterId, [meta("s1", now - 60_000, "mixed")]);
+
+      assert.equal(store.sessionAuthModes(accountId).get("s1"), "mixed");
+      const peer = store.peerSessions(accountId, requesterId).find((session) => session.id === "s1");
+      assert.equal(peer?.authMode, "mixed");
+    });
+  });
+
+  test("peerSessions keeps reported authMode and only falls back to entries for old clients", () => {
+    withStore((store) => {
+      const { accountId, deviceId: reporterId } = seedAccount(store);
+      const requesterId = randomUUID();
+      store.upsertDevice(accountId, { id: requesterId, name: "Peer", platform: "darwin", appVersion: "2.0.0", lastSeenAt: Date.now() });
+      const now = Date.now();
+
+      // isClaudeModel matches `claude.` as well as `claude-` (packages/core/src/auth.ts), so the
+      // client reports subscription; the SQL `model LIKE 'claude-%'` fallback would mislabel it.
+      store.insertEntries(accountId, reporterId, [
+        entry("e-dot", { sessionId: "s-dot", timestamp: now - 120_000, model: "claude.sonnet-4-5" }),
+        entry("e-legacy", { sessionId: "s-legacy", timestamp: now - 60_000 }),
+      ]);
+      store.upsertSessions(accountId, reporterId, [
+        meta("s-dot", now - 120_000, "subscription"),
+        meta("s-legacy", now - 60_000), // old client without authMode
+      ]);
+
+      const peers = store.peerSessions(accountId, requesterId);
+      assert.equal(peers.find((session) => session.id === "s-dot")?.authMode, "subscription");
+      assert.equal(peers.find((session) => session.id === "s-legacy")?.authMode, "subscription");
     });
   });
 });
