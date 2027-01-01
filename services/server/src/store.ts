@@ -593,6 +593,7 @@ export class SyncStore {
              cwd = excluded.cwd,
              start = excluded.start,
              end = excluded.end,
+             auth_mode = excluded.auth_mode,
              updated_at = excluded.updated_at`
       );
       const now = Date.now();
@@ -701,7 +702,7 @@ export class SyncStore {
         existing.models = models;
         existing.subagentCount = num(row.subagents);
         existing.hasUnpricedRequests = num(row.unpriced) > 0;
-        existing.authMode = fallbackAuth;
+        existing.authMode = existing.authMode ?? fallbackAuth;
         existing.deviceId = existing.deviceId ?? str(row.device_id);
       } else {
         meta.set(id, {
